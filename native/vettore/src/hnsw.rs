@@ -393,9 +393,9 @@ impl HnswIndex {
 
     /// Releases all graph state while keeping the resource reusable.
     pub fn clear(&mut self) {
-        self.nodes.clear();
-        self.external_to_internal.clear();
-        self.incoming.clear();
+        self.nodes = HashMap::new();
+        self.external_to_internal = HashMap::new();
+        self.incoming = HashMap::new();
         self.entry = None;
         self.next = 0;
         self.dimension = None;
@@ -982,6 +982,9 @@ mod tests {
         assert!(index.nodes.is_empty());
         assert!(index.external_to_internal.is_empty());
         assert!(index.incoming.is_empty());
+        assert_eq!(index.nodes.capacity(), 0);
+        assert_eq!(index.external_to_internal.capacity(), 0);
+        assert_eq!(index.incoming.capacity(), 0);
         assert_eq!(index.entry, None);
         assert_eq!(index.next, 0);
         assert_eq!(index.dimension, None);

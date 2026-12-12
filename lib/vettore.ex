@@ -118,7 +118,8 @@ defmodule Vettore do
   Loads a collection snapshot.
 
   Pass options such as `index: :flat` or `index: :hnsw` to rebuild the loaded
-  collection with a different index.
+  collection with a different index. Changing the index type resets its
+  options to the new defaults unless you pass `index_options` explicitly.
 
   ## Examples
 
@@ -355,6 +356,9 @@ defmodule Vettore do
   @doc """
   Compatibility collection creation.
 
+  The database owns its collections. A task may create a collection and exit
+  while other processes continue using it through the database.
+
   ## Examples
 
       iex> db = Vettore.new()
@@ -398,24 +402,22 @@ defmodule Vettore do
       compressed: Keyword.get(opts, :compressed, false)
     ]
 
-    with {:ok, collection} <- Collection.new(collection_opts) do
-      try do
-        case Vettore.ETSOwner.insert_new(db.owner, {{:collection, name}, collection}) do
-          true ->
-            {:ok, name}
+    # The collection monitors its creator. Create and register it in the
+    # database owner so a short-lived caller cannot leave a closed entry.
+    Vettore.ETSOwner.transaction(db.owner, &register_collection(&1, name, collection_opts))
+  end
 
-          false ->
-            :ok = Collection.close(collection)
-            {:error, :collection_already_exists}
+  @spec register_collection(:ets.tid(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  defp register_collection(table, name, collection_opts) do
+    key = {:collection, name}
 
-          {:error, :closed} ->
-            :ok = Collection.close(collection)
-            {:error, :closed}
-        end
-      rescue
-        ArgumentError ->
-          :ok = Collection.close(collection)
-          {:error, :closed}
+    if :ets.member(table, key) do
+      {:error, :collection_already_exists}
+    else
+      with {:ok, collection} <- Collection.new(collection_opts) do
+        true = :ets.insert(table, {key, collection})
+        {:ok, name}
       end
     end
   end

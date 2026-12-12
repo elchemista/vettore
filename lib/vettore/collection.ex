@@ -6,6 +6,7 @@ defmodule Vettore.Collection do
   """
 
   alias Vettore.{Compute, Distance, Embedding, Identifier, Index, Nifs, Result}
+  alias Vettore.Search.Candidates
   alias Vettore.Store.ETS
 
   @type t :: %__MODULE__{
@@ -123,7 +124,8 @@ defmodule Vettore.Collection do
              index: index,
              index_options: index_options,
              compressed: compressed
-           }) do
+           }),
+         :ok <- register_cleanup(store_mod, store_state, index_mod, index_state) do
       {:ok,
        %__MODULE__{
          name: Keyword.get(opts, :name),
@@ -271,10 +273,10 @@ defmodule Vettore.Collection do
          :ok <- validate_candidates(candidates, limit),
          :ok <- validate_funnel_stages(stages, collection.dimensions),
          {:ok, query} <- prepare_query(collection, query),
-         {:ok, embeddings} <- collection.store_mod.all(collection.store_state),
-         {:ok, stage_embeddings} <-
-           funnel_stage_embeddings(collection, embeddings, query, stages, candidates) do
-      exact_rerank(collection, query, stage_embeddings, limit)
+         {:ok, {rows, revisions}} <- Candidates.load(collection),
+         {:ok, selected} <- funnel_stage_embeddings(collection, rows, query, stages, candidates),
+         {:ok, records} <- Candidates.materialize(collection, selected, revisions) do
+      exact_rerank(collection, query, records, limit)
     end
   end
 
@@ -396,8 +398,13 @@ defmodule Vettore.Collection do
     metric = config_option(config, opts, :metric, :cosine) |> normalize_metric()
     dimensions = config_option(config, opts, :dimensions, nil)
     normalize = config_option(config, opts, :normalize, default_normalize(metric))
-    index = config_option(config, opts, :index, :flat)
-    index_options = config_option(config, opts, :index_options, [])
+    stored_index = Map.get(config, :index, :flat)
+    index = Keyword.get(opts, :index, stored_index)
+
+    inherited_options =
+      if index == stored_index, do: Map.get(config, :index_options, []), else: []
+
+    index_options = Keyword.get(opts, :index_options, inherited_options)
     score = config_option(config, opts, :score, :similarity)
     compressed = Map.get(config, :compressed, false)
 
@@ -436,10 +443,22 @@ defmodule Vettore.Collection do
   defp restore_and_rebuild(store_mod, store_state, config, opts) do
     with {:ok, collection} <- restore_collection(store_mod, store_state, config, opts),
          {:ok, collection} <- rebuild_index(collection),
-         :ok <- configure_store(collection) do
+         :ok <- configure_store(collection),
+         :ok <-
+           register_cleanup(store_mod, store_state, collection.index_mod, collection.index_state) do
       {:ok, collection}
     end
   end
+
+  # A handle retained by another process keeps a NIF resource alive. Keep
+  # cleanup outside the snapshotted ETS table and only capture native state.
+  @spec register_cleanup(module(), term(), module(), term()) :: :ok | {:error, :closed}
+  defp register_cleanup(ETS, %{owner: owner}, mod, native)
+       when mod in [Index.Flat, Index.HNSW] do
+    Vettore.ETSOwner.on_creator_exit(owner, fn -> mod.close(%{index_state: native}) end)
+  end
+
+  defp register_cleanup(_store_mod, _store_state, _index_mod, _index_state), do: :ok
 
   @spec rebuild_index(t()) :: {:ok, t()} | {:error, term()}
   defp rebuild_index(%__MODULE__{} = collection) do
@@ -624,11 +643,11 @@ defmodule Vettore.Collection do
           {:ok, [Embedding.t()]} | {:error, term()}
   defp hybrid_candidates(%__MODULE__{} = collection, query, generators, limit)
        when is_list(generators) and generators != [] do
-    with {:ok, cached_embeddings} <- hybrid_store_snapshot(collection, generators),
+    with {:ok, {cached_embeddings, revisions}} <- hybrid_store_snapshot(collection, generators),
          {:ok, groups} <-
            collect_hybrid_groups(collection, query, generators, limit, cached_embeddings) do
       embeddings = groups |> Enum.reverse() |> List.flatten()
-      {:ok, unique_embeddings(embeddings)}
+      Candidates.materialize(collection, unique_embeddings(embeddings), revisions)
     end
   end
 
@@ -652,7 +671,7 @@ defmodule Vettore.Collection do
   end
 
   @spec hybrid_store_snapshot(t(), [hybrid_generator()]) ::
-          {:ok, [Embedding.t()] | nil} | {:error, term()}
+          {:ok, {[Embedding.t()] | nil, Index.revisions()}} | {:error, term()}
   defp hybrid_store_snapshot(collection, generators) do
     snapshot_generators =
       if projected_quantized?(collection), do: [:funnel], else: [:funnel, :quantized]
@@ -663,9 +682,7 @@ defmodule Vettore.Collection do
         name -> name in snapshot_generators
       end)
 
-    if needs_snapshot?,
-      do: collection.store_mod.all(collection.store_state),
-      else: {:ok, nil}
+    if needs_snapshot?, do: Candidates.load(collection), else: {:ok, {nil, nil}}
   end
 
   @spec run_hybrid_generator(
@@ -848,8 +865,9 @@ defmodule Vettore.Collection do
     if projected_quantized?(collection) do
       projected_quantized_candidates(collection, query, candidates)
     else
-      with {:ok, embeddings} <- collection.store_mod.all(collection.store_state) do
-        quantized_stage_embeddings(collection, embeddings, query, candidates)
+      with {:ok, {rows, revisions}} <- Candidates.load(collection),
+           {:ok, selected} <- quantized_stage_embeddings(collection, rows, query, candidates) do
+        Candidates.materialize(collection, selected, revisions)
       end
     end
   end
