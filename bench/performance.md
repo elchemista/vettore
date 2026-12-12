@@ -154,8 +154,9 @@ mix run bench/search_modes_bench.exs
 ## ETS owner write overhead
 
 Collections use a supervised process as their ETS owner. Searches and reads go
-directly and concurrently to protected ETS (`read_concurrency: true`); they do
-not cross the owner process. Writes do cross it so callers cannot mutate
+directly and concurrently to protected ETS (`read_concurrency: true`). Flat and
+HNSW searches that overlap an upsert can retry in the owner. Writes go
+through the owner so callers cannot mutate
 canonical records without updating the native index. Measure that write
 boundary separately with:
 

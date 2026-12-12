@@ -6,6 +6,11 @@ defmodule Vettore.ETSOwner do
   @type init_arg ::
           {:new, atom(), [term()], [tuple()], pid()} | {:load, Path.t(), pid()}
   @type start_result :: {:ok, {pid(), :ets.tid()}} | {:error, term()}
+  @typep state :: %{
+           table: :ets.tid(),
+           monitor: reference(),
+           cleanup: (-> term()) | nil
+         }
 
   @spec start_table(atom(), [term()]) :: start_result()
   def start_table(name, options), do: start_table(name, options, [])
@@ -55,6 +60,11 @@ defmodule Vettore.ETSOwner do
         when result: term()
   def transaction(owner, fun) when is_function(fun, 1), do: call(owner, {:transaction, fun})
 
+  @doc false
+  @spec on_creator_exit(pid(), (-> term())) :: :ok | {:error, :closed}
+  def on_creator_exit(owner, fun) when is_function(fun, 0),
+    do: call(owner, {:on_creator_exit, fun})
+
   @spec drain_and_close(pid()) :: [tuple()] | {:error, :closed}
   def drain_and_close(owner), do: call(owner, :drain_and_close)
 
@@ -72,64 +82,79 @@ defmodule Vettore.ETSOwner do
   @spec start_link(init_arg()) :: GenServer.on_start()
   def start_link(init_arg), do: GenServer.start_link(__MODULE__, init_arg)
 
-  @spec init(init_arg()) :: {:ok, :ets.tid()} | {:stop, term()}
+  @spec init(init_arg()) :: {:ok, state()} | {:stop, term()}
   @impl GenServer
   def init({:new, name, options, initial_objects, creator}) do
-    Process.monitor(creator)
     table = :ets.new(name, options)
 
     if initial_objects != [] do
       true = :ets.insert(table, initial_objects)
     end
 
-    {:ok, table}
+    {:ok, initial_state(table, creator)}
   end
 
   def init({:load, path, creator}) do
-    Process.monitor(creator)
-
-    case :ets.file2tab(String.to_charlist(path), verify: true) do
-      {:ok, table} -> normalize_loaded_table(table)
+    with {:ok, source} <- :ets.file2tab(String.to_charlist(path), verify: true),
+         {:ok, table} <- normalize_loaded_table(source) do
+      {:ok, initial_state(table, creator)}
+    else
       {:error, reason} -> {:stop, reason}
+      {:stop, _reason} = stop -> stop
     end
   end
 
-  @spec handle_call(term(), GenServer.from(), :ets.tid()) ::
-          {:reply, term(), :ets.tid()} | {:stop, :normal, [tuple()], :ets.tid()}
+  @spec initial_state(:ets.tid(), pid()) :: state()
+  defp initial_state(table, creator) do
+    %{table: table, monitor: Process.monitor(creator), cleanup: nil}
+  end
+
+  @spec handle_call(term(), GenServer.from(), state()) ::
+          {:reply, term(), state()} | {:stop, :normal, [tuple()], state()}
   @impl GenServer
-  def handle_call(:table, _from, table), do: {:reply, table, table}
+  def handle_call(:table, _from, state), do: {:reply, state.table, state}
 
-  def handle_call({:insert, objects}, _from, table),
-    do: {:reply, :ets.insert(table, objects), table}
+  def handle_call({:on_creator_exit, fun}, _from, state),
+    do: {:reply, :ok, %{state | cleanup: fun}}
 
-  def handle_call({:insert_new, objects}, _from, table),
-    do: {:reply, :ets.insert_new(table, objects), table}
+  def handle_call({:insert, objects}, _from, state),
+    do: {:reply, :ets.insert(state.table, objects), state}
 
-  def handle_call({:delete, key}, _from, table), do: {:reply, :ets.delete(table, key), table}
-  def handle_call({:take, key}, _from, table), do: {:reply, :ets.take(table, key), table}
+  def handle_call({:insert_new, objects}, _from, state),
+    do: {:reply, :ets.insert_new(state.table, objects), state}
 
-  def handle_call({:transaction, fun}, _from, table) do
+  def handle_call({:delete, key}, _from, state),
+    do: {:reply, :ets.delete(state.table, key), state}
+
+  def handle_call({:take, key}, _from, state), do: {:reply, :ets.take(state.table, key), state}
+
+  def handle_call({:transaction, fun}, _from, state) do
     result =
       try do
-        fun.(table)
+        fun.(state.table)
       rescue
         exception -> {:error, {:transaction_exception, exception}}
       catch
         kind, reason -> {:error, {:transaction_exception, {kind, reason}}}
       end
 
-    {:reply, result, table}
+    {:reply, result, state}
   end
 
-  def handle_call(:drain_and_close, _from, table) do
-    rows = :ets.tab2list(table)
-    true = :ets.delete(table)
-    {:stop, :normal, rows, table}
+  def handle_call(:drain_and_close, _from, state) do
+    rows = :ets.tab2list(state.table)
+    true = :ets.delete(state.table)
+    {:stop, :normal, rows, state}
   end
 
+  @spec handle_info(term(), state()) :: {:stop, :normal, state()} | {:noreply, state()}
   @impl GenServer
-  def handle_info({:DOWN, _ref, :process, _creator, _reason}, table),
-    do: {:stop, :normal, table}
+  def handle_info({:DOWN, ref, :process, _creator, _reason}, %{monitor: ref} = state) do
+    if state.cleanup, do: state.cleanup.()
+    {:stop, :normal, state}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
 
   @spec normalize_loaded_table(:ets.tid()) :: {:ok, :ets.tid()} | {:stop, term()}
   defp normalize_loaded_table(table) do

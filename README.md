@@ -1,5 +1,22 @@
 # Vettore
 
+[![Hex.pm](https://img.shields.io/hexpm/v/vettore?logo=elixir&label=Hex.pm)](https://hex.pm/packages/vettore)
+[![HexDocs](https://img.shields.io/badge/HexDocs-vettore-68418F?logo=elixir)](https://hexdocs.pm/vettore/)
+[![Hex downloads](https://img.shields.io/hexpm/dt/vettore?label=downloads)](https://hex.pm/packages/vettore)
+[![Latest release](https://img.shields.io/github/v/release/elchemista/vettore?logo=github)](https://github.com/elchemista/vettore/releases/latest)
+[![License](https://img.shields.io/hexpm/l/vettore)](https://github.com/elchemista/vettore/blob/master/LICENSE)
+
+[![CI](https://github.com/elchemista/vettore/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/elchemista/vettore/actions/workflows/ci.yml)
+[![Build precompiled NIFs](https://github.com/elchemista/vettore/actions/workflows/main.yml/badge.svg)](https://github.com/elchemista/vettore/actions/workflows/main.yml)
+[![Elixir coverage threshold](https://img.shields.io/badge/Elixir%20coverage%20gate-99%25-27834A)](https://github.com/elchemista/vettore/blob/master/mix.exs)
+[![Rust coverage threshold](https://img.shields.io/badge/Rust%20coverage%20gate-98%25-27834A)](https://github.com/elchemista/vettore/blob/master/.github/workflows/ci.yml)
+
+[![Elixir](https://img.shields.io/badge/Elixir-1.19%2B-67428C?logo=elixir)](https://github.com/elchemista/vettore/blob/master/mix.exs)
+[![Rust](https://img.shields.io/badge/Rust-1.91%2B-CE422B?logo=rust)](https://github.com/elchemista/vettore/blob/master/native/vettore/Cargo.toml)
+[![GitHub stars](https://img.shields.io/github/stars/elchemista/vettore?style=flat&logo=github)](https://github.com/elchemista/vettore)
+[![Open issues](https://img.shields.io/github/issues/elchemista/vettore)](https://github.com/elchemista/vettore/issues)
+[![Open pull requests](https://img.shields.io/github/issues-pr/elchemista/vettore)](https://github.com/elchemista/vettore/pulls)
+
 Vettore is a small vector toolkit for Elixir that keeps your data in ETS and
 uses Rust only where it helps: SIMD/GPU distance kernels, normalization, HNSW
 search, and MUVERA-style encodings.
@@ -49,7 +66,7 @@ Elixir systems, with Rust kept as acceleration rather than ownership.
 ```elixir
 def deps do
   [
-    {:vettore, "~> 0.3.7"}
+    {:vettore, "~> 0.3.8"}
   ]
 end
 ```
@@ -147,9 +164,13 @@ long-lived owner such as a dedicated GenServer. Do not create a collection in a
 short-lived `Task` or request process and then hand it to another process: it
 will close when its creator terminates.
 
-Call `Vettore.close/1` when the owner no longer needs the collection to release
-resources immediately. The compatibility database returned by `Vettore.new/0`
-uses the same creator-process ownership rule.
+Collections loaded with `Vettore.load_snapshot/2` belong to the loading process.
+Call `Vettore.close/1` to release resources early.
+
+The compatibility database returned by `Vettore.new/0` belongs to its creator.
+Its worker creates and owns the collections registered by
+`Vettore.create_collection/5`. A task can register a collection and exit while
+the database keeps serving it. Closing the database closes its collections.
 
 ## Choosing A Search Path
 
@@ -265,6 +286,13 @@ global compute policy.
 These helpers first find a candidate set, then rerank with full stored vectors.
 They are useful when you want to make the first pass cheaper without changing
 the canonical store.
+
+For ETS collections, a quantized scan reads ids, revisions, and packed sign
+bits. Funnel scans also read the primary vectors. Hybrid searches share one
+scan across these generators. Vettore fetches the selected records for
+reranking and skips any whose revision changed during the scan. Hamming
+and Jaccard require the primary vectors because they compare nonzero entries.
+Legacy rows without sign bits use their primary vectors for quantization.
 
 When `:candidates` is omitted, Vettore uses ten times `:limit` up to a maximum
 of 1,000,000 candidates. Adaptive searches with `limit > 1_000_000` are
@@ -462,13 +490,17 @@ Useful details:
   representative vector for ordinary search/indexing.
 - `binary_vector` is generated automatically for quantized candidate search.
 
-Each collection table is owned by a supervised Vettore worker, so it remains
-alive if the process that created the collection exits. Tables are `:protected`:
-all caller processes can read them directly and concurrently, with ETS
-`read_concurrency` enabled. Reads do not pass through the owner process. Perform
-writes through `Vettore.put/2`, `Vettore.put_many/2`, and `Vettore.delete/2` so
-ETS and the native index stay in sync. Release resources deterministically when
-they are no longer needed:
+Each supervised ETS worker monitors the collection's creator and stops when
+that process exits. Tables are `:protected` with `read_concurrency` enabled.
+Callers read ETS directly. The worker serializes writes through
+`Vettore.put/2`, `Vettore.put_many/2`, `Vettore.upsert/2`, and `Vettore.delete/2`.
+
+Flat and HNSW results carry the revision used for scoring. If an id is deleted
+and reinserted before lookup, Vettore discards the stale hit. A search that
+overlaps an atomic upsert can run in the worker after the write completes.
+Use `upsert/2` to replace a record without a gap between deletion and insertion.
+
+Release resources when they are no longer needed:
 
 ```elixir
 :ok = Vettore.close(collection)
@@ -503,6 +535,10 @@ You can load the same data with a different index:
 {:ok, loaded} =
   Vettore.load_snapshot("priv/snapshots/docs.ets", index: :hnsw)
 ```
+
+Changing the index type resets its options to the new index's defaults.
+Pass `:index_options` to configure the new index explicitly. Keeping the same
+index preserves its saved options unless you override them.
 
 Supported load overrides are `:name`, `:index`, `:index_options`, `:score`, and
 `:store`. Structural fields such as dimensions, metric, normalization, and

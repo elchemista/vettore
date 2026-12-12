@@ -5,6 +5,22 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.8] - Unreleased
+
+### Fixed
+
+- Keep compatibility collections available when the task registering them exits.
+- Clear Flat and HNSW indexes when the creator or snapshot loader exits, even
+  when another process retains a handle. Free reserved HNSW capacity on close.
+- Reset inherited index options when switching index types on snapshot load.
+  Keep explicit overrides and options for unchanged indexes.
+
+### Performance
+
+- Project primary vectors, sign bits, ids, and revisions from ETS for funnel
+  and mixed hybrid scans. Fetch full records for reranking only when their
+  revisions still match. Apply the same projection to boolean candidate scans.
+
 ## [0.3.7]
 
 ### Added

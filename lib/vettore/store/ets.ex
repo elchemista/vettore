@@ -331,6 +331,21 @@ defmodule Vettore.Store.ETS do
   end
 
   @doc false
+  @spec dense_rows(t()) :: {:ok, [{Embedding.t(), non_neg_integer()}]} | {:error, :closed}
+  def dense_rows(%__MODULE__{} = state) do
+    safe_table_call(state, fn table ->
+      fields = %{__struct__: Embedding, vector: :"$2", binary_vector: :"$3"}
+      row = %Embedding{id: :"$1", vector: :"$2", binary_vector: :"$3"}
+
+      {:ok,
+       :ets.select(table, [
+         {{{:record, :"$1"}, fields, :"$4"}, [], [{{row, :"$4"}}]},
+         {{{:record, :"$1"}, fields}, [], [{{row, 0}}]}
+       ])}
+    end)
+  end
+
+  @doc false
   @spec binary_rows(t()) :: {:ok, [{String.t(), non_neg_integer(), term()}]} | {:error, :closed}
   def binary_rows(%__MODULE__{} = state) do
     safe_table_call(state, fn table ->
