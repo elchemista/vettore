@@ -38,6 +38,7 @@ mix run bench/gpu_flat_bench.exs
 VETTORE_BUILD=1 mix credo --strict
 VETTORE_BUILD=1 mix dialyzer
 mix hex.audit
+cargo audit --file native/vettore/Cargo.lock
 cargo fmt --manifest-path native/vettore/Cargo.toml --all --check
 VETTORE_GPU_ALLOW_SOFTWARE=1 VETTORE_REQUIRE_GPU=1 \
 cargo test --manifest-path native/vettore/Cargo.toml --locked

@@ -11,14 +11,14 @@ path = "src/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-bytemuck = "1.25.0"
-pollster = "1.0.0"
+bytemuck = "1.25.2"
+pollster = "1.0.3"
 rustler = { version = "0.38.0", default-features = false }
-wide = "1.5.0"
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "gles", "vulkan", "wgsl"] }
+wide = "1.7.1"
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "gles", "vulkan", "wgsl"] }
 
 [dev-dependencies]
-naga = { version = "30.0.1", features = ["wgsl-in"] }
+naga = { version = "30.0.2", features = ["wgsl-in"] }
 
 [features]
 default = ["nif_version_2_15"]

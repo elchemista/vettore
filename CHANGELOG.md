@@ -21,6 +21,11 @@ Semantic Versioning.
   and mixed hybrid scans. Fetch full records for reranking only when their
   revisions still match. Apply the same projection to boolean candidate scans.
 
+### Dependencies
+
+- Update the native dependencies, including wgpu and naga 30.0.2, wide 1.7.1,
+  and pollster 1.0.3. Keep Rust 1.91 as the minimum supported version.
+
 ## [0.3.7]
 
 ### Added

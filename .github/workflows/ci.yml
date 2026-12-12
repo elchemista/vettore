@@ -146,10 +146,10 @@ jobs:
         with:
           components: rustfmt, clippy, llvm-tools-preview
 
-      - name: Install Rust coverage tooling
-        uses: taiki-e/install-action@v2.84.0
+      - name: Install Rust coverage and audit tools
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
-          tool: cargo-llvm-cov@0.8.6
+          tool: cargo-llvm-cov@0.8.6,cargo-audit@0.23.0
           fallback: none
 
       - name: Cache Cargo
@@ -179,10 +179,7 @@ jobs:
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       - name: Audit Rust dependencies
-        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          working-directory: native/vettore
+        run: cargo audit
 
   rust-msrv:
     name: Rust 1.91 MSRV
